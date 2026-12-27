@@ -20,20 +20,19 @@
  */
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <memory>
-#include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include <jni.h>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/opencv.hpp>
-#include <tensorflow/lite/c/c_api.h>
 #include <tensorflow/lite/c/c_api_experimental.h>
 #include <tensorflow/lite/delegates/external/external_delegate.h>
-#include <tensorflow/lite/version.h>
 
 #include "utils.hpp"
 #include "yoloPostProc.hpp"
@@ -119,10 +118,8 @@ void ThrowRuntimeException(JNIEnv* env, const char* message) {
  * Method:    create
  * Signature: (Ljava/lang/String;II)J
  */
-JNIEXPORT jlong JNICALL
-Java_org_photonvision_tflite_TFLiteJNI_create
-  (JNIEnv* env, jobject obj, jstring modelPath, jint version, jint source)
-{
+JNIEXPORT jlong JNICALL Java_org_photonvision_tflite_TFLiteJNI_create(
+    JNIEnv* env, jobject obj, jstring modelPath, jint version, jint source) {
   const char* model_name = env->GetStringUTFChars(modelPath, nullptr);
   if (model_name == nullptr) {
     ThrowRuntimeException(env, "Failed to retrieve model path");
@@ -134,7 +131,7 @@ Java_org_photonvision_tflite_TFLiteJNI_create
 
   // This should be updated whenever a new model version is added
   if (version_int < ModelVersion::YOLOV8 ||
-      version_int > ModelVersion::YOLOV11) {
+      version_int > ModelVersion::MIDAS_V2) {
     ThrowRuntimeException(env, "Invalid model version specified");
     env->ReleaseStringUTFChars(modelPath, model_name);
     return 0;
@@ -288,9 +285,7 @@ Java_org_photonvision_tflite_TFLiteJNI_create
  * Signature: (J)V
  */
 JNIEXPORT void JNICALL
-Java_org_photonvision_tflite_TFLiteJNI_destroy
-  (JNIEnv* env, jclass, jlong ptr)
-{
+Java_org_photonvision_tflite_TFLiteJNI_destroy(JNIEnv* env, jclass, jlong ptr) {
   TFLiteDetector* detector = reinterpret_cast<TFLiteDetector*>(ptr);
 
   if (!detector) {
@@ -313,16 +308,48 @@ Java_org_photonvision_tflite_TFLiteJNI_destroy
   DEBUG_PRINT("INFO: Object Detection instance destroyed successfully\n");
 }
 
-/*
- * Class:     org_photonvision_tflite_TFLiteJNI
- * Method:    detect
- * Signature: (JJDD)[Ljava/lang/Object;
- */
-JNIEXPORT jobjectArray JNICALL
-Java_org_photonvision_tflite_TFLiteJNI_detect
-  (JNIEnv* env, jobject obj, jlong ptr, jlong input_cvmat_ptr,
-   jdouble boxThresh, jdouble nmsThreshold)
-{
+static bool FillInputTensor(JNIEnv* env, TFLiteDetector* detector,
+                            TfLiteTensor* input, const cv::Mat& rgb) {
+  void* data = TfLiteTensorData(input);
+  if (!data) {
+    ThrowRuntimeException(env, "Input tensor has no data buffer");
+    return false;
+  }
+
+  // YOLO models accept raw uint8 RGB. MiDaS W8A8 expects RGB in [0, 1].
+  if (detector->version != ModelVersion::MIDAS_V2) {
+    std::memcpy(data, rgb.data, TfLiteTensorByteSize(input));
+    return true;
+  }
+
+  if (TfLiteTensorType(input) != kTfLiteUInt8) {
+    ThrowRuntimeException(env, "MiDaS input tensor must be quantized");
+    return false;
+  }
+
+  const TfLiteQuantizationParams quant = TfLiteTensorQuantizationParams(input);
+  if (quant.scale == 0.0f) {
+    ThrowRuntimeException(env, "MiDaS input tensor is missing scale");
+    return false;
+  }
+
+  cv::Mat continuous = rgb.isContinuous() ? rgb : rgb.clone();
+  const int pixels = continuous.rows * continuous.cols;
+  auto* dst = static_cast<uint8_t*>(data);
+  const auto* src = continuous.ptr<cv::Vec3b>(0);
+  for (int i = 0; i < pixels; ++i) {
+    for (int c = 0; c < 3; ++c) {
+      const int32_t q =
+          static_cast<int32_t>(std::lround((src[i][c] / 255.0f) / quant.scale)) +
+          quant.zero_point;
+      dst[i * 3 + c] = static_cast<uint8_t>(std::min(255, std::max(0, q)));
+    }
+  }
+  return true;
+}
+
+static TFLiteDetector* runModel(JNIEnv* env, jlong ptr, jlong input_cvmat_ptr,
+                                int* in_w, int* in_h, int* in_c) {
   TFLiteDetector* detector = reinterpret_cast<TFLiteDetector*>(ptr);
 
   if (!detector) {
@@ -342,15 +369,14 @@ Java_org_photonvision_tflite_TFLiteJNI_detect
   }
 
   TfLiteTensor* input = TfLiteInterpreterGetInputTensor(interpreter, 0);
-  int in_w, in_h, in_c;
-  if (!tensor_image_dims(input, &in_w, &in_h, &in_c)) {
+  if (!tensor_image_dims(input, in_w, in_h, in_c)) {
     ThrowRuntimeException(env, "Invalid input tensor shape");
     return nullptr;
   }
 
   cv::Mat* input_img = reinterpret_cast<cv::Mat*>(input_cvmat_ptr);
-  if (!input_img || input_img->empty() || input_img->cols != in_w ||
-      input_img->rows != in_h) {
+  if (!input_img || input_img->empty() || input_img->cols != *in_w ||
+      input_img->rows != *in_h) {
     ThrowRuntimeException(env, "Invalid input image or mismatched dimensions");
     return nullptr;
   }
@@ -363,9 +389,11 @@ Java_org_photonvision_tflite_TFLiteJNI_detect
     return nullptr;
   }
 
-  std::memcpy(TfLiteTensorData(input), rgb.data, TfLiteTensorByteSize(input));
+  if (!FillInputTensor(env, detector, input, rgb)) {
+    return nullptr;
+  }
 
-// Start timer for benchmark
+  // Start timer for benchmark
 #ifndef NDEBUG
   struct timespec start, end;
   clock_gettime(CLOCK_MONOTONIC, &start);  // Start timing
@@ -386,14 +414,39 @@ Java_org_photonvision_tflite_TFLiteJNI_detect
   DEBUG_PRINT("INFO: Model execution time: %.2f ms\n", elapsed_time);
 #endif
 
+  return detector;
+}
+
+/*
+ * Class:     org_photonvision_tflite_TFLiteJNI
+ * Method:    detectObjects
+ * Signature: (JJDD)[Lorg/photonvision/tflite/TFLiteJNI/TFLiteResult;
+ */
+JNIEXPORT jobjectArray JNICALL
+Java_org_photonvision_tflite_TFLiteJNI_detectObjects(JNIEnv* env, jobject obj,
+                                                     jlong ptr,
+                                                     jlong input_cvmat_ptr,
+                                                     jdouble boxThresh,
+                                                     jdouble nmsThreshold) {
+  int in_w = 0;
+  int in_h = 0;
+  int in_c = 0;
+
+  TFLiteDetector* detector =
+      runModel(env, ptr, input_cvmat_ptr, &in_w, &in_h, &in_c);
+
+  if (detector == nullptr || in_w == 0 || in_h == 0) {
+    return nullptr;
+  }
+
   std::vector<DetectResult> results;
 
   try {
     switch (detector->version) {
       case ModelVersion::YOLOV8:
       case ModelVersion::YOLOV11:
-        results = yoloPostProc(interpreter, boxThresh, nmsThreshold,
-                               input_img->cols, input_img->rows);
+        results = yoloPostProc(detector->interpreter, boxThresh, nmsThreshold,
+                               in_w, in_h);
         break;
       default:
         ThrowRuntimeException(env, "Unsupported YOLO version specified");
@@ -416,13 +469,87 @@ Java_org_photonvision_tflite_TFLiteJNI_detect
 
 /*
  * Class:     org_photonvision_tflite_TFLiteJNI
+ * Method:    detectDepth
+ * Signature: (JJ)J
+ */
+JNIEXPORT jlong JNICALL Java_org_photonvision_tflite_TFLiteJNI_detectDepth(
+    JNIEnv* env, jclass, jlong ptr, jlong input_cvmat_ptr) {
+  int in_w = 0;
+  int in_h = 0;
+  int in_c = 0;
+
+  TFLiteDetector* detector =
+      runModel(env, ptr, input_cvmat_ptr, &in_w, &in_h, &in_c);
+
+  if (detector == nullptr || in_w == 0 || in_h == 0) {
+    return 0;
+  }
+
+  // Change this if a new supported depth detection model gets added
+  if (detector->version == ModelVersion::MIDAS_V2) {
+    const TfLiteTensor* depthTensor =
+        TfLiteInterpreterGetOutputTensor(detector->interpreter, 0);
+    if (!depthTensor) {
+      ThrowRuntimeException(env, "Failed to get depth output tensor");
+      return 0;
+    }
+
+    DEBUG_PRINT("DEBUG: Depth tensor dimensions: ");
+#ifndef NDEBUG
+    for (int i = 0; i < TfLiteTensorNumDims(depthTensor); i++) {
+      std::printf("%d ", TfLiteTensorDim(depthTensor, i));
+    }
+    std::printf("\n");
+#endif
+
+    if (TfLiteTensorType(depthTensor) != kTfLiteUInt8) {
+      ThrowRuntimeException(env, "Depth model output must be quantized");
+      return 0;
+    }
+
+    int out_w = 0;
+    int out_h = 0;
+    int out_c = 0;
+
+    if (!tensor_image_dims(depthTensor, &out_w, &out_h, &out_c) ||
+        out_w != in_w || out_h != in_h || out_c != 1) {
+      ThrowRuntimeException(
+          env, "Depth model output dimensions must match input with 1 channel");
+      return 0;
+    }
+
+    const void* data = TfLiteTensorData(depthTensor);
+    if (!data) {
+      ThrowRuntimeException(env, "Depth tensor has no data buffer");
+      return 0;
+    }
+
+    const TfLiteQuantizationParams quant =
+        TfLiteTensorQuantizationParams(depthTensor);
+    cv::Mat* depth_map = new cv::Mat(out_h, out_w, CV_32F);
+    float* dst = reinterpret_cast<float*>(depth_map->data);
+    const auto* src = static_cast<const uint8_t*>(data);
+    const int pixels = out_h * out_w;
+    for (int i = 0; i < pixels; ++i) {
+      dst[i] = (static_cast<float>(src[i]) -
+                static_cast<float>(quant.zero_point)) *
+               quant.scale;
+    }
+
+    return reinterpret_cast<jlong>(depth_map);
+  }
+
+  ThrowRuntimeException(env, "Unsupported depth model");
+  return 0;
+}
+
+/*
+ * Class:     org_photonvision_tflite_TFLiteJNI
  * Method:    isQuantized
  * Signature: (J)Z
  */
-JNIEXPORT jboolean JNICALL
-Java_org_photonvision_tflite_TFLiteJNI_isQuantized
-  (JNIEnv* env, jobject obj, jlong ptr)
-{
+JNIEXPORT jboolean JNICALL Java_org_photonvision_tflite_TFLiteJNI_isQuantized(
+    JNIEnv* env, jobject obj, jlong ptr) {
   TFLiteDetector* detector = reinterpret_cast<TFLiteDetector*>(ptr);
 
   if (!detector) {

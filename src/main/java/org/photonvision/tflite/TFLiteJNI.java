@@ -118,7 +118,7 @@ public class TFLiteJNI {
     public static native void destroy(long ptr);
 
     /**
-     * Detect in the given image
+     * Detect objects in the given image
      *
      * @param detectorPtr The pointer to the tflite detector instance.
      * @param imagePtr The pointer to the image data.
@@ -126,8 +126,18 @@ public class TFLiteJNI {
      * @param nmsThreshold The threshold for non-maximum suppression.
      * @return An array of {@link TFLiteJNI.TFLiteResult} objects containing the detection results.
      */
-    public static native TFLiteResult[] detect(
+    public static native TFLiteResult[] detectObjects(
             long detectorPtr, long imagePtr, double boxThresh, double nmsThreshold);
+
+    /**
+     * Run depth map in the given image
+     *
+     * @param detectorPtr The pointer to the tflite detector instance.
+     * @param imagePtr The pointer to the image data.
+     * @return Pointer to a newly allocated OpenCV Mat containing the depth map. The caller owns this
+     *     Mat and must release it.
+     */
+    public static native long detectDepth(long detectorPtr, long imagePtr);
 
     /**
      * Check model quantization.

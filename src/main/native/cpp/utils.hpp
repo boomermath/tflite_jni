@@ -26,7 +26,7 @@
  * when one is updated the other should be as well. Note that YOLOV5 is omitted
  * since it is not supported.
  */
-enum ModelVersion { YOLOV8 = 1, YOLOV11 = 2 };
+enum ModelVersion { YOLOV8 = 1, YOLOV11 = 2, MIDAS_V2 = 3 };
 
 /**
  * Where should TFLite run inference.
