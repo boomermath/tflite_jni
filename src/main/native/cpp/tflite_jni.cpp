@@ -20,8 +20,6 @@
  */
 
 #include <algorithm>
-#include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -308,46 +306,6 @@ Java_org_photonvision_tflite_TFLiteJNI_destroy(JNIEnv* env, jclass, jlong ptr) {
   DEBUG_PRINT("INFO: Object Detection instance destroyed successfully\n");
 }
 
-static bool FillInputTensor(JNIEnv* env, TFLiteDetector* detector,
-                            TfLiteTensor* input, const cv::Mat& rgb) {
-  void* data = TfLiteTensorData(input);
-  if (!data) {
-    ThrowRuntimeException(env, "Input tensor has no data buffer");
-    return false;
-  }
-
-  // YOLO models accept raw uint8 RGB. MiDaS W8A8 expects RGB in [0, 1].
-  if (detector->version != ModelVersion::MIDAS_V2) {
-    std::memcpy(data, rgb.data, TfLiteTensorByteSize(input));
-    return true;
-  }
-
-  if (TfLiteTensorType(input) != kTfLiteUInt8) {
-    ThrowRuntimeException(env, "MiDaS input tensor must be quantized");
-    return false;
-  }
-
-  const TfLiteQuantizationParams quant = TfLiteTensorQuantizationParams(input);
-  if (quant.scale == 0.0f) {
-    ThrowRuntimeException(env, "MiDaS input tensor is missing scale");
-    return false;
-  }
-
-  cv::Mat continuous = rgb.isContinuous() ? rgb : rgb.clone();
-  const int pixels = continuous.rows * continuous.cols;
-  auto* dst = static_cast<uint8_t*>(data);
-  const auto* src = continuous.ptr<cv::Vec3b>(0);
-  for (int i = 0; i < pixels; ++i) {
-    for (int c = 0; c < 3; ++c) {
-      const int32_t q =
-          static_cast<int32_t>(std::lround((src[i][c] / 255.0f) / quant.scale)) +
-          quant.zero_point;
-      dst[i * 3 + c] = static_cast<uint8_t>(std::min(255, std::max(0, q)));
-    }
-  }
-  return true;
-}
-
 static TFLiteDetector* runModel(JNIEnv* env, jlong ptr, jlong input_cvmat_ptr,
                                 int* in_w, int* in_h, int* in_c) {
   TFLiteDetector* detector = reinterpret_cast<TFLiteDetector*>(ptr);
@@ -389,9 +347,13 @@ static TFLiteDetector* runModel(JNIEnv* env, jlong ptr, jlong input_cvmat_ptr,
     return nullptr;
   }
 
-  if (!FillInputTensor(env, detector, input, rgb)) {
+  void* input_data = TfLiteTensorData(input);
+  if (!input_data) {
+    ThrowRuntimeException(env, "Input tensor has no data buffer");
     return nullptr;
   }
+
+  std::memcpy(input_data, rgb.data, TfLiteTensorByteSize(input));
 
   // Start timer for benchmark
 #ifndef NDEBUG
