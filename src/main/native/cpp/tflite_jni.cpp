@@ -524,17 +524,14 @@ JNIEXPORT jlong JNICALL Java_org_photonvision_tflite_TFLiteJNI_detectDepth(
       return 0;
     }
 
-    const TfLiteQuantizationParams quant =
-        TfLiteTensorQuantizationParams(depthTensor);
-    cv::Mat* depth_map = new cv::Mat(out_h, out_w, CV_32F);
-    float* dst = reinterpret_cast<float*>(depth_map->data);
-    const auto* src = static_cast<const uint8_t*>(data);
-    const int pixels = out_h * out_w;
-    for (int i = 0; i < pixels; ++i) {
-      dst[i] = (static_cast<float>(src[i]) -
-                static_cast<float>(quant.zero_point)) *
-               quant.scale;
+    const size_t expected_bytes = static_cast<size_t>(out_h) * out_w;
+    if (TfLiteTensorByteSize(depthTensor) != expected_bytes) {
+      ThrowRuntimeException(env, "Unexpected depth tensor byte size");
+      return 0;
     }
+
+    cv::Mat* depth_map = new cv::Mat(out_h, out_w, CV_8UC1);
+    std::memcpy(depth_map->data, data, expected_bytes);
 
     return reinterpret_cast<jlong>(depth_map);
   }

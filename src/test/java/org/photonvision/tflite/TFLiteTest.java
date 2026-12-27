@@ -411,14 +411,14 @@ public class TFLiteTest {
                     MIDAS_INPUT_SIZE.height, depth.rows(), "Depth map height should match the model");
             assertEquals(MIDAS_INPUT_SIZE.width, depth.cols(), "Depth map width should match the model");
             assertEquals(1, depth.channels(), "Depth map should be single-channel");
-            assertEquals(CvType.CV_32F, depth.type(), "Depth map should be dequantized float32");
+            assertEquals(CvType.CV_8UC1, depth.type(), "Depth map should be quantized uint8");
 
             Core.MinMaxLocResult extrema = Core.minMaxLoc(depth);
             System.out.printf(
-                    "Depth range %.3f .. %.3f (relative, larger is closer)%n",
+                    "Depth range %.0f .. %.0f (relative, larger is closer)%n",
                     extrema.minVal, extrema.maxVal);
             assertTrue(extrema.maxVal > extrema.minVal, "Depth map should contain variation");
-            assertTrue(Double.isFinite(extrema.minVal) && Double.isFinite(extrema.maxVal));
+            assertTrue(extrema.minVal >= 0 && extrema.maxVal <= 255);
         } finally {
             depth.release();
         }

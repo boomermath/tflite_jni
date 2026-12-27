@@ -134,8 +134,8 @@ public class TFLiteJNI {
      *
      * @param detectorPtr The pointer to the tflite detector instance.
      * @param imagePtr The pointer to the image data.
-     * @return Pointer to a newly allocated OpenCV Mat containing the depth map. The caller owns this
-     *     Mat and must release it.
+     * @return Pointer to a newly allocated single-channel CV_8UC1 OpenCV Mat containing the raw
+     *     quantized relative depth map. The caller owns this Mat and must release it.
      */
     public static native long detectDepth(long detectorPtr, long imagePtr);
 
