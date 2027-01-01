@@ -339,10 +339,7 @@ static TFLiteDetector* runModel(JNIEnv* env, jlong ptr, jlong input_cvmat_ptr,
     return nullptr;
   }
 
-  cv::Mat rgb;
-  if (input_img->channels() == 3) {
-    cv::cvtColor(*input_img, rgb, cv::COLOR_BGR2RGB);
-  } else {
+  if (input_img->channels() != 3) {
     ThrowRuntimeException(env, "Input image must be RGB");
     return nullptr;
   }
@@ -353,7 +350,10 @@ static TFLiteDetector* runModel(JNIEnv* env, jlong ptr, jlong input_cvmat_ptr,
     return nullptr;
   }
 
-  std::memcpy(input_data, rgb.data, TfLiteTensorByteSize(input));
+  cv::Mat rgb(*in_h, *in_w, CV_8UC3, input_data);
+  cv::cvtColor(*input_img, rgb, cv::COLOR_BGR2RGB);
+
+//  std::memcpy(input_data, rgb.data, TfLiteTensorByteSize(input));
 
   // Start timer for benchmark
 #ifndef NDEBUG
@@ -447,7 +447,6 @@ JNIEXPORT jlong JNICALL Java_org_photonvision_tflite_TFLiteJNI_detectDepth(
     return 0;
   }
 
-  // Change this if a new supported depth detection model gets added
   if (detector->version == ModelVersion::MIDAS_V2) {
     const TfLiteTensor* depthTensor =
         TfLiteInterpreterGetOutputTensor(detector->interpreter, 0);
